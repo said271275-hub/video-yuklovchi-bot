@@ -43,9 +43,13 @@ python -m venv .venv
 | Sifat | 720p, sig'masa 480p yoki 360p |
 | Video uzunligi | 30 daqiqagacha |
 | Instagram karusel | 10 tagacha video |
-| Bir vaqtda yuklash | 3 ta, har bir odamga 1 ta |
+| Bir vaqtda yuklash | 3 ta (`MAX_PARALLEL`), har bir odamga 1 ta |
+| Navbat | 1000 kishigacha (`MAX_QUEUE`) |
+| Server himoyasi | 200 MB dan katta yoki 5 daqiqadan uzoq yuklash to'xtatiladi |
 
-Chegaralarni `downloader.py` boshida o'zgartirish mumkin.
+Yuklash chegaralari `downloader.py` boshida, navbat sozlamalari `.env` faylida (yoki hosting o'zgaruvchilarida).
+
+Navbat xotirada saqlanadi: bot qayta ishga tushsa, kutayotganlar havolani qayta yuborishi kerak.
 
 ## Muammo bo'lsa
 

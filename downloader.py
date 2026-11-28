@@ -3,7 +3,9 @@
 import copy
 import os
 import re
+import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -18,6 +20,10 @@ FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 MAX_FILE_SIZE = 49 * 1024 * 1024
 MAX_DURATION = 30 * 60  # soniya
 QUALITIES = (720, 480, 360)
+# Server himoyasi
+MAX_DOWNLOAD_SIZE = 200 * 1024 * 1024  # bundan katta fayl yuklashning o'zi to'xtatiladi
+MAX_JOB_TIME = 5 * 60  # bitta havolani yuklashga ajratilgan vaqt, soniya
+MIN_FREE_SPACE = 500 * 1024 * 1024  # diskda shuncha joy qolmasa yangi yuklash boshlanmaydi
 
 ALLOWED_DOMAINS = ("youtube.com", "youtu.be", "instagram.com")
 URL_RE = re.compile(r"https?://\S+")
@@ -25,6 +31,10 @@ URL_RE = re.compile(r"https?://\S+")
 
 class DownloadError(Exception):
     """Foydalanuvchiga ko'rsatiladigan xato."""
+
+
+class TooLarge(DownloadError):
+    """Yuklanayotgan fayl server chegarasidan oshib ketdi."""
 
 
 @dataclass
@@ -53,6 +63,27 @@ def find_url(text: str) -> str | None:
     return None
 
 
+def _is_youtube_list(url: str) -> bool:
+    """Playlist yoki kanal havolasimi (bitta video emas)."""
+    parts = urlparse(url)
+    host = (parts.hostname or "").lower()
+    if host != "youtube.com" and not host.endswith(".youtube.com"):
+        return False
+    return not re.match(r"/(watch|shorts/|live/|embed/|clip/)", parts.path)
+
+
+def _guard(deadline: float):
+    """Yuklash paytida hajm va vaqtni nazorat qiladi."""
+
+    def hook(progress: dict) -> None:
+        if (progress.get("downloaded_bytes") or 0) > MAX_DOWNLOAD_SIZE:
+            raise TooLarge("Video juda katta, yuklab bo'lmaydi.")
+        if time.monotonic() > deadline:
+            raise DownloadError("Yuklash juda uzoq davom etdi. Keyinroq urinib ko'ring.")
+
+    return hook
+
+
 def _entries(info: dict) -> list[dict]:
     """Oddiy post bitta element, Instagram "karusel" esa bir nechta."""
     if "entries" in info:
@@ -76,7 +107,7 @@ def _reusable(info: dict) -> dict:
     return clean
 
 
-def _options(folder: Path, quality: int) -> dict:
+def _options(folder: Path, quality: int, deadline: float) -> dict:
     options = {
         "format": "bv*+ba/b",
         # Tanlangan sifatdan oshmasin, Telegramda ochiladigan H.264/AAC afzal
@@ -90,6 +121,7 @@ def _options(folder: Path, quality: int) -> dict:
         # Video bo'laklari birin-ketin emas, parallel yuklanadi
         "concurrent_fragment_downloads": 8,
         "retries": 3,
+        "progress_hooks": [_guard(deadline)],
         "quiet": True,
         "no_warnings": False,
         "noprogress": True,
@@ -105,15 +137,26 @@ def _options(folder: Path, quality: int) -> dict:
     return options
 
 
+def _remove(folder: Path, quality: int) -> None:
+    for file in folder.glob(f"{quality}_*"):
+        file.unlink(missing_ok=True)
+
+
 def download(url: str, folder: Path) -> list[Video]:
     """Videoni 50 MB ga sig'adigan eng yaxshi sifatda yuklaydi."""
+    if _is_youtube_list(url):
+        raise DownloadError("Playlist yoki kanal emas, bitta video havolasini yuboring.")
+    if shutil.disk_usage(folder).free < MIN_FREE_SPACE:
+        raise DownloadError("Server hozir band. Birozdan keyin urinib ko'ring.")
+
+    deadline = time.monotonic() + MAX_JOB_TIME
     videos: list[Video] = []
     # Sayt faqat bir marta so'raladi, sifat almashsa shu ma'lumot qayta ishlatiladi
     source: dict | None = None
     for quality in QUALITIES:
         last = quality == QUALITIES[-1]
         try:
-            with yt_dlp.YoutubeDL(_options(folder, quality)) as ydl:
+            with yt_dlp.YoutubeDL(_options(folder, quality, deadline)) as ydl:
                 if source is None:
                     info = ydl.extract_info(url, download=False)
                     source = _reusable(ydl.sanitize_info(info))
@@ -132,6 +175,11 @@ def download(url: str, folder: Path) -> list[Video]:
                 if not last and any(_estimated_size(e) > MAX_FILE_SIZE for e in entries):
                     continue
                 result = ydl.process_ie_result(info, download=True)
+        except TooLarge:
+            if last:
+                raise
+            _remove(folder, quality)
+            continue
         except yt_dlp.utils.DownloadError as e:
             raise DownloadError(_explain(str(e))) from e
 
@@ -156,6 +204,8 @@ def download(url: str, folder: Path) -> list[Video]:
             )
         if videos and not any(v.too_big for v in videos):
             break
+        if not last:
+            _remove(folder, quality)  # sig'magan fayllar diskni band qilmasin
 
     if not videos:
         raise DownloadError("Bu havolada video topilmadi (rasm bo'lishi mumkin).")

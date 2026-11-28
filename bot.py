@@ -5,6 +5,8 @@ import logging
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -19,13 +21,25 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 import cache
 from downloader import MAX_FILE_SIZE, DownloadError, download, extract_audio, find_url
+from jobs import FloodRetry, JobQueue
 
 log = logging.getLogger("video_bot")
 router = Router()
 
-# Bir vaqtda eng ko'pi bilan 3 ta yuklash (server qotib qolmasligi uchun)
-limit = asyncio.Semaphore(3)
+# Bir vaqtda nechta video yuklanadi va navbatga eng ko'pi bilan nechta odam sig'adi
+MAX_PARALLEL = max(1, int(os.getenv("MAX_PARALLEL") or 3))
+MAX_QUEUE = max(1, int(os.getenv("MAX_QUEUE") or 1000))
+
+queue = JobQueue(MAX_PARALLEL)
+# Yuklash va ovoz ajratish uchun alohida oqimlar (tarmoq so'rovlari to'silib qolmasin)
+pool = ThreadPoolExecutor(max_workers=MAX_PARALLEL * 2, thread_name_prefix="media")
 busy_users: set[int] = set()
+# Hozir yuklanayotgan havolalar: bir xil havola ikki marta yuklanmaydi
+in_progress: dict[str, asyncio.Future[str | None]] = {}
+
+
+async def run_in_pool(func, *args):
+    return await asyncio.get_running_loop().run_in_executor(pool, func, *args)
 
 
 @router.message(CommandStart())
@@ -51,28 +65,92 @@ async def handle_link(message: Message, bot: Bot) -> None:
         await message.reply("Oldingi havolangiz yuklanyapti, biroz kuting ⏳")
         return
 
+    if len(busy_users) >= MAX_QUEUE:
+        await message.reply("😔 Hozir bot juda band. Bir necha daqiqadan keyin urinib ko'ring.")
+        return
+
     busy_users.add(user_id)
     key = f"{bot.id}:{cache.make_key(url)}"
+    status: Message | None = None
     try:
         # Avval yuklangan video bo'lsa, darhol yuboramiz
         if await send_cached(message, key):
             return
 
-        status = await message.reply("⏳ Yuklanyapti...")
-        async with limit:
-            async with ChatActionSender.upload_video(chat_id=message.chat.id, bot=bot):
-                await send_media(message, url, key)
-        await status.delete()
+        # Shu havolani boshqa odam uchun yuklayotgan bo'lsak, o'sha tugashini kutamiz
+        if other := in_progress.get(key):
+            status = await message.reply("⏳ Yuklanyapti...")
+            if error := await asyncio.shield(other):
+                raise DownloadError(error)
+            if await send_cached(message, key):
+                await delete_quietly(status)
+                return
+
+        await process(message, bot, url, key, status)
     except DownloadError as e:
-        await status.edit_text(f"❌ {e}")
+        await report(message, status, f"❌ {e}")
     except TelegramAPIError:
         log.exception("Telegramga yuborishda xato: %s", url)
-        await message.reply("❌ Faylni Telegramga yuborib bo'lmadi.")
+        await report(message, status, "❌ Faylni Telegramga yuborib bo'lmadi.")
     except Exception:
         log.exception("Kutilmagan xato: %s", url)
-        await message.reply("❌ Kutilmagan xato yuz berdi.")
+        await report(message, status, "❌ Kutilmagan xato yuz berdi.")
     finally:
         busy_users.discard(user_id)
+
+
+async def process(message: Message, bot: Bot, url: str, key: str, status: Message | None) -> None:
+    """Navbat kutadi, videoni yuklaydi va yuboradi."""
+    shared: asyncio.Future[str | None] | None = None
+    if key not in in_progress:
+        shared = in_progress[key] = asyncio.get_running_loop().create_future()
+    error: str | None = None
+    try:
+        async with queue.ticket() as ticket:
+            if ticket.ahead:
+                minutes = max(1, round(ticket.wait_seconds / 60))
+                text = (
+                    f"🕐 Navbatdasiz: {ticket.ahead}-o'rin.\n"
+                    f"Taxminiy kutish: {minutes} daqiqa."
+                )
+            else:
+                text = "⏳ Yuklanyapti..."
+            if status is None:
+                status = await message.reply(text)
+            try:
+                await ticket.turn
+                if ticket.ahead:
+                    with suppress(TelegramAPIError):
+                        await status.edit_text("⏳ Yuklanyapti...")
+                async with ChatActionSender.upload_video(chat_id=message.chat.id, bot=bot):
+                    await send_media(message, url, key)
+            except DownloadError as e:
+                error = str(e)
+                await report(message, status, f"❌ {e}")
+            except Exception:
+                log.exception("Yuborishda xato: %s", url)
+                await report(message, status, "❌ Yuborib bo'lmadi. Qayta urinib ko'ring.")
+            else:
+                await delete_quietly(status)
+    finally:
+        if shared:
+            in_progress.pop(key, None)
+            shared.set_result(error)
+
+
+async def report(message: Message, status: Message | None, text: str) -> None:
+    """Xatoni "Yuklanyapti" xabari o'rniga yozadi, u bo'lmasa yangi xabar yuboradi."""
+    if status:
+        with suppress(TelegramAPIError):
+            await status.edit_text(text, parse_mode=None)
+            return
+    with suppress(TelegramAPIError):
+        await message.reply(text, parse_mode=None)
+
+
+async def delete_quietly(status: Message) -> None:
+    with suppress(TelegramAPIError):
+        await status.delete()
 
 
 async def send_cached(message: Message, key: str) -> bool:
@@ -110,12 +188,12 @@ def remember(sent: Message, title: str) -> dict | None:
 async def send_media(message: Message, url: str, key: str) -> None:
     # Vaqtinchalik papka ish tugagach o'zi o'chadi
     with tempfile.TemporaryDirectory() as tmp:
-        videos = await asyncio.to_thread(download, url, Path(tmp))
+        videos = await run_in_pool(download, url, Path(tmp))
         items: list[dict | None] = []
 
         for number, video in enumerate(videos, start=1):
             # Video yuborilayotgan paytda ovoz parallel ajratiladi
-            audio_task = asyncio.create_task(asyncio.to_thread(extract_audio, video.path))
+            audio_task = asyncio.create_task(run_in_pool(extract_audio, video.path))
             try:
                 if video.too_big:
                     await message.reply("⚠️ Video 50 MB dan katta, faqat ovozini yuboraman.")
@@ -160,10 +238,11 @@ async def main() -> None:
 
     # Katta fayllar yuklanishi uchun kutish vaqti 5 daqiqa
     bot = Bot(token, session=AiohttpSession(timeout=300))
+    bot.session.middleware(FloodRetry())
     dp = Dispatcher()
     dp.include_router(router)
 
-    log.info("Bot ishga tushdi")
+    log.info("Bot ishga tushdi (parallel: %s, navbat: %s)", MAX_PARALLEL, MAX_QUEUE)
     await dp.start_polling(bot)
 
 
