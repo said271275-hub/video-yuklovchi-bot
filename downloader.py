@@ -1,6 +1,7 @@
 """YouTube va Instagramdan video yuklash va ovozini ajratish."""
 
 import copy
+import logging
 import os
 import re
 import shutil
@@ -13,13 +14,15 @@ from urllib.parse import urlparse
 import imageio_ffmpeg
 import yt_dlp
 
+log = logging.getLogger("video_bot")
+
 # ffmpeg kutubxona bilan birga keladi, alohida o'rnatish shart emas
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 
 # Telegram bot 50 MB gacha fayl yubora oladi (biroz zaxira qoldirildi)
 MAX_FILE_SIZE = 49 * 1024 * 1024
 MAX_DURATION = 30 * 60  # soniya
-QUALITIES = (720, 480, 360)
+DEFAULT_QUALITY = 480  # past sifat tezroq yuklanadi; VIDEO_QUALITY=720 bilan oshirish mumkin
 # Server himoyasi
 MAX_DOWNLOAD_SIZE = 200 * 1024 * 1024  # bundan katta fayl yuklashning o'zi to'xtatiladi
 MAX_JOB_TIME = 5 * 60  # bitta havolani yuklashga ajratilgan vaqt, soniya
@@ -82,6 +85,12 @@ def _guard(deadline: float):
             raise DownloadError("Yuklash juda uzoq davom etdi. Keyinroq urinib ko'ring.")
 
     return hook
+
+
+def _qualities() -> tuple[int, ...]:
+    """Tanlangan sifat va u sig'masa sinab ko'riladigan pastroq sifatlar."""
+    top = int(os.getenv("VIDEO_QUALITY") or DEFAULT_QUALITY)
+    return (top, *(q for q in (480, 360) if q < top))
 
 
 def _entries(info: dict) -> list[dict]:
@@ -149,17 +158,20 @@ def download(url: str, folder: Path) -> list[Video]:
     if shutil.disk_usage(folder).free < MIN_FREE_SPACE:
         raise DownloadError("Server hozir band. Birozdan keyin urinib ko'ring.")
 
-    deadline = time.monotonic() + MAX_JOB_TIME
+    started = time.monotonic()
+    deadline = started + MAX_JOB_TIME
+    qualities = _qualities()
     videos: list[Video] = []
     # Sayt faqat bir marta so'raladi, sifat almashsa shu ma'lumot qayta ishlatiladi
     source: dict | None = None
-    for quality in QUALITIES:
-        last = quality == QUALITIES[-1]
+    for quality in qualities:
+        last = quality == qualities[-1]
         try:
             with yt_dlp.YoutubeDL(_options(folder, quality, deadline)) as ydl:
                 if source is None:
                     info = ydl.extract_info(url, download=False)
                     source = _reusable(ydl.sanitize_info(info))
+                    log.info("Vaqt: ma'lumot olish %.1f s", time.monotonic() - started)
                 else:
                     info = ydl.process_ie_result(copy.deepcopy(source), download=False)
                 entries = _entries(info)
@@ -174,7 +186,9 @@ def download(url: str, folder: Path) -> list[Video]:
                 # Hajmi katta ekani oldindan ma'lum bo'lsa, pastroq sifatga o'tamiz
                 if not last and any(_estimated_size(e) > MAX_FILE_SIZE for e in entries):
                     continue
+                before = time.monotonic()
                 result = ydl.process_ie_result(info, download=True)
+                log.info("Vaqt: %sp yuklash %.1f s", quality, time.monotonic() - before)
         except TooLarge:
             if last:
                 raise

@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -20,7 +21,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).with_name(".env"))
 
 import cache
-from downloader import MAX_FILE_SIZE, DownloadError, download, extract_audio, find_url
+from downloader import MAX_FILE_SIZE, DownloadError, Video, download, extract_audio, find_url
 from jobs import FloodRetry, JobQueue
 
 log = logging.getLogger("video_bot")
@@ -186,49 +187,71 @@ def remember(sent: Message, title: str) -> dict | None:
 
 
 async def send_media(message: Message, url: str, key: str) -> None:
+    started = time.monotonic()
     # Vaqtinchalik papka ish tugagach o'zi o'chadi
     with tempfile.TemporaryDirectory() as tmp:
         videos = await run_in_pool(download, url, Path(tmp))
+        downloaded = time.monotonic()
         items: list[dict | None] = []
 
         for number, video in enumerate(videos, start=1):
-            # Video yuborilayotgan paytda ovoz parallel ajratiladi
-            audio_task = asyncio.create_task(run_in_pool(extract_audio, video.path))
-            try:
-                if video.too_big:
-                    await message.reply("⚠️ Video 50 MB dan katta, faqat ovozini yuboraman.")
-                else:
-                    sent = await message.reply_video(
-                        FSInputFile(video.path, filename=f"video_{number}.mp4"),
-                        caption=video.title,
-                        parse_mode=None,
-                        duration=video.duration,
-                        width=video.width,
-                        height=video.height,
-                        supports_streaming=True,
-                    )
-                    items.append(remember(sent, video.title))
-            finally:
-                # Papka o'chishidan oldin ffmpeg ishini tugatishi kerak
-                await asyncio.wait([audio_task])
+            # Video va ovoz bir vaqtda yuboriladi.
+            # Ikkalasi ham tugamaguncha kutamiz, keyin papkani o'chirish mumkin.
+            results = await asyncio.gather(
+                send_video(message, video, number),
+                send_audio(message, video, number),
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+            items.extend(item for sent in results for item in sent)
 
-            audio = audio_task.result()
-            if audio is None:
-                await message.reply("🔇 Bu videoda ovoz yo'q.")
-            elif audio.stat().st_size > MAX_FILE_SIZE:
-                await message.reply("⚠️ Ovoz fayli ham 50 MB dan katta.")
-            else:
-                sent = await message.reply_audio(
-                    FSInputFile(audio, filename=f"audio_{number}{audio.suffix}"),
-                    title=video.title[:64],
-                    performer=video.author or None,
-                    duration=video.duration,
-                )
-                items.append(remember(sent, video.title))
+        log.info(
+            "Vaqt: yuklash %.1f s, yuborish %.1f s, jami %.1f s",
+            downloaded - started,
+            time.monotonic() - downloaded,
+            time.monotonic() - started,
+        )
 
         # Faqat to'liq yuborilgan natija keshlanadi
         if items and all(items) and not any(v.too_big for v in videos):
             cache.save(key, items)
+
+
+async def send_video(message: Message, video: Video, number: int) -> list[dict | None]:
+    """Videoni yuboradi va kesh uchun ma'lumot qaytaradi."""
+    if video.too_big:
+        await message.reply("⚠️ Video 50 MB dan katta, faqat ovozini yuboraman.")
+        return []
+    sent = await message.reply_video(
+        FSInputFile(video.path, filename=f"video_{number}.mp4"),
+        caption=video.title,
+        parse_mode=None,
+        duration=video.duration,
+        width=video.width,
+        height=video.height,
+        supports_streaming=True,
+    )
+    return [remember(sent, video.title)]
+
+
+async def send_audio(message: Message, video: Video, number: int) -> list[dict | None]:
+    """Ovozni ajratib yuboradi va kesh uchun ma'lumot qaytaradi."""
+    audio = await run_in_pool(extract_audio, video.path)
+    if audio is None:
+        await message.reply("🔇 Bu videoda ovoz yo'q.")
+        return []
+    if audio.stat().st_size > MAX_FILE_SIZE:
+        await message.reply("⚠️ Ovoz fayli ham 50 MB dan katta.")
+        return []
+    sent = await message.reply_audio(
+        FSInputFile(audio, filename=f"audio_{number}{audio.suffix}"),
+        title=video.title[:64],
+        performer=video.author or None,
+        duration=video.duration,
+    )
+    return [remember(sent, video.title)]
 
 
 async def main() -> None:
@@ -247,5 +270,9 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        stream=sys.stdout,  # hostingda oddiy yozuvlar "error" bo'lib ko'rinmasin
+    )
     asyncio.run(main())

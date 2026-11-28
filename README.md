@@ -30,6 +30,8 @@ python -m venv .venv
 ## Tezlik
 
 - Video bo'laklari parallel yuklanadi.
+- Video va ovoz bir vaqtda yuboriladi (ovoz videodan oldin kelishi mumkin).
+- Har bosqich vaqti logda `Vaqt:` yozuvi bilan chiqadi.
 - Ovoz qayta kodlanmasdan ajratiladi.
 - Avval yuborilgan havola `cache.db` orqali darhol qaytariladi.
   Keshni tozalash uchun shu faylni o'chiring. Serverda doimiy disk ulanmagan bo'lsa,
@@ -40,7 +42,7 @@ python -m venv .venv
 | Narsa | Qiymat |
 |---|---|
 | Fayl hajmi | 50 MB gacha (Telegram cheklovi) |
-| Sifat | 720p, sig'masa 480p yoki 360p |
+| Sifat | 480p (`VIDEO_QUALITY`), sig'masa 360p |
 | Video uzunligi | 30 daqiqagacha |
 | Instagram karusel | 10 tagacha video |
 | Bir vaqtda yuklash | 3 ta (`MAX_PARALLEL`), har bir odamga 1 ta |
