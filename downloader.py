@@ -1,5 +1,6 @@
-"""YouTube va Instagramdan video yuklash va ovozini (MP3) ajratish."""
+"""YouTube va Instagramdan video yuklash va ovozini ajratish."""
 
+import copy
 import os
 import re
 import subprocess
@@ -64,6 +65,17 @@ def _estimated_size(entry: dict) -> int:
     return sum(f.get("filesize") or f.get("filesize_approx") or 0 for f in formats)
 
 
+def _reusable(info: dict) -> dict:
+    """Oldingi sifat tanlovini olib tashlaydi, qolgan ma'lumot qayta ishlatiladi."""
+    clean = {
+        k: v for k, v in info.items()
+        if not k.startswith("__") and k not in ("requested_formats", "requested_downloads")
+    }
+    if "entries" in clean:
+        clean["entries"] = [_reusable(e) for e in clean["entries"] if e]
+    return clean
+
+
 def _options(folder: Path, quality: int) -> dict:
     options = {
         "format": "bv*+ba/b",
@@ -75,6 +87,8 @@ def _options(folder: Path, quality: int) -> dict:
         "noplaylist": True,
         "playlist_items": "1-10",
         "socket_timeout": 30,
+        # Video bo'laklari birin-ketin emas, parallel yuklanadi
+        "concurrent_fragment_downloads": 8,
         "retries": 3,
         "quiet": True,
         "no_warnings": False,
@@ -94,11 +108,17 @@ def _options(folder: Path, quality: int) -> dict:
 def download(url: str, folder: Path) -> list[Video]:
     """Videoni 50 MB ga sig'adigan eng yaxshi sifatda yuklaydi."""
     videos: list[Video] = []
+    # Sayt faqat bir marta so'raladi, sifat almashsa shu ma'lumot qayta ishlatiladi
+    source: dict | None = None
     for quality in QUALITIES:
         last = quality == QUALITIES[-1]
         try:
             with yt_dlp.YoutubeDL(_options(folder, quality)) as ydl:
-                info = ydl.extract_info(url, download=False)
+                if source is None:
+                    info = ydl.extract_info(url, download=False)
+                    source = _reusable(ydl.sanitize_info(info))
+                else:
+                    info = ydl.process_ie_result(copy.deepcopy(source), download=False)
                 entries = _entries(info)
                 if not entries:
                     raise DownloadError("Bu havolada video topilmadi.")
@@ -143,19 +163,29 @@ def download(url: str, folder: Path) -> list[Video]:
 
 
 def extract_audio(video: Path) -> Path | None:
-    """Videodan MP3 ajratadi. Videoda ovoz bo'lmasa None qaytaradi."""
-    audio = video.with_suffix(".mp3")
-    command = [
-        FFMPEG, "-y", "-loglevel", "error", "-i", str(video),
-        "-vn", "-c:a", "libmp3lame", "-b:a", "128k", str(audio),
-    ]
-    try:
-        subprocess.run(command, check=True, capture_output=True, timeout=300)
-    except subprocess.CalledProcessError:
-        return None
-    except subprocess.TimeoutExpired as e:
-        raise DownloadError("Ovozni ajratish juda uzoq davom etdi.") from e
-    return audio
+    """Videodan ovozni ajratadi. Videoda ovoz bo'lmasa None qaytaradi.
+
+    Avval ovoz qayta kodlanmasdan M4A ga ko'chiriladi (juda tez, sifat saqlanadi).
+    Format to'g'ri kelmasa, MP3 ga aylantiriladi.
+    """
+    attempts = (
+        (".m4a", ["-c:a", "copy", "-movflags", "+faststart"]),
+        (".mp3", ["-c:a", "libmp3lame", "-b:a", "128k"]),
+    )
+    for suffix, codec in attempts:
+        audio = video.with_suffix(suffix)
+        command = [
+            FFMPEG, "-y", "-loglevel", "error", "-i", str(video),
+            "-map", "0:a:0", "-vn", *codec, str(audio),
+        ]
+        try:
+            subprocess.run(command, check=True, capture_output=True, timeout=300)
+        except subprocess.CalledProcessError:
+            continue
+        except subprocess.TimeoutExpired as e:
+            raise DownloadError("Ovozni ajratish juda uzoq davom etdi.") from e
+        return audio
+    return None
 
 
 def _explain(error: str) -> str:

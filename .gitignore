@@ -2,3 +2,4 @@
 cookies.txt
 .venv/
 __pycache__/
+cache.db

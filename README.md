@@ -1,6 +1,6 @@
 # Video yuklovchi Telegram bot
 
-YouTube yoki Instagram havolasini yuborsangiz, bot **videoni** va uning **ovozini (MP3)** qaytaradi.
+YouTube yoki Instagram havolasini yuborsangiz, bot **videoni** va uning **ovozini** (M4A, kerak bo'lsa MP3) qaytaradi.
 
 ## Ishga tushirish
 
@@ -26,6 +26,14 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python bot.py
 ```
+
+## Tezlik
+
+- Video bo'laklari parallel yuklanadi.
+- Ovoz qayta kodlanmasdan ajratiladi.
+- Avval yuborilgan havola `cache.db` orqali darhol qaytariladi.
+  Keshni tozalash uchun shu faylni o'chiring. Serverda doimiy disk ulanmagan bo'lsa,
+  qayta joylashtirilganda kesh o'zi tozalanadi.
 
 ## Chegaralar
 
