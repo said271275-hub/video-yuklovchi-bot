@@ -1,0 +1,59 @@
+# Video yuklovchi Telegram bot
+
+YouTube yoki Instagram havolasini yuborsangiz, bot **videoni** va uning **ovozini (MP3)** qaytaradi.
+
+## Ishga tushirish
+
+1. **Python 3.10 yoki yangirog'i** kerak: https://www.python.org/downloads/
+   (Windowsda o'rnatayotganda **Add python.exe to PATH** ni belgilang).
+2. Telegramda **@BotFather** ga kiring, `/newbot` yozing va tokenni oling.
+3. ZIP faylni oching.
+4. `.env.example` nusxasini oling, nomini `.env` qiling va tokenni yozing:
+   ```
+   BOT_TOKEN=123456:ABC...
+   ```
+5. Botni yoqing:
+   - **Windows:** `start.bat` faylini ikki marta bosing.
+   - **Linux / macOS:** terminalda `sh start.sh`
+
+Birinchi marta kutubxonalar yuklanadi, bu bir necha daqiqa olishi mumkin.
+ffmpeg va Deno ham avtomatik o'rnatiladi.
+`Bot ishga tushdi` yozuvi chiqsa, botga havola yuboring.
+
+VS Code terminalida qo'lda (Windows):
+```
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python bot.py
+```
+
+## Chegaralar
+
+| Narsa | Qiymat |
+|---|---|
+| Fayl hajmi | 50 MB gacha (Telegram cheklovi) |
+| Sifat | 720p, sig'masa 480p yoki 360p |
+| Video uzunligi | 30 daqiqagacha |
+| Instagram karusel | 10 tagacha video |
+| Bir vaqtda yuklash | 3 ta, har bir odamga 1 ta |
+
+Chegaralarni `downloader.py` boshida o'zgartirish mumkin.
+
+## Muammo bo'lsa
+
+**Bot ishlamay qoldi.** YouTube va Instagram tez-tez o'zgaradi. Botni o'chirib,
+`start.bat` ni qayta yoqing: u kutubxonalarni yangilaydi.
+
+**Instagram "login" so'rayapti.** Brauzerdan Netscape formatidagi `cookies.txt`
+eksport qiling, shu papkaga qo'ying va `.env` ga yozing: `COOKIES_FILE=cookies.txt`.
+Buning uchun alohida (asosiy bo'lmagan) akkaunt ishlating, chunki u bloklanishi mumkin.
+`cookies.txt` ni hech kimga bermang: u akkauntga kirish kaliti.
+
+**Serverda YouTube "Sign in to confirm you're not a bot" desa.** YouTube ko'pincha
+hosting serverlarining IP manzilini cheklaydi. Avval o'z kompyuteringizda sinab ko'ring.
+
+## Eslatma
+
+- `.env` faylini GitHubga yuklamang.
+- Faqat o'zingizga tegishli yoki yuklashga ruxsat berilgan videolarni yuklang.
+  YouTube va Instagram qoidalari yuklab olishni cheklaydi.
