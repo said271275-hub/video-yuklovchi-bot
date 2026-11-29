@@ -14,13 +14,14 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import CommandStart
-from aiogram.types import FSInputFile, Message
+from aiogram.types import CallbackQuery, FSInputFile, Message
 from aiogram.utils.chat_action import ChatActionSender
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).with_name(".env"))
 
 import cache
+import music
 from downloader import MAX_FILE_SIZE, DownloadError, Video, download, extract_audio, find_url
 from jobs import FloodRetry, JobQueue
 
@@ -35,6 +36,11 @@ queue = JobQueue(MAX_PARALLEL)
 # Yuklash va ovoz ajratish uchun alohida oqimlar (tarmoq so'rovlari to'silib qolmasin)
 pool = ThreadPoolExecutor(max_workers=MAX_PARALLEL * 2, thread_name_prefix="media")
 busy_users: set[int] = set()
+# Musiqa qidirish yuklash navbatidan alohida ishlaydi
+music_limit = asyncio.Semaphore(5)
+music_users: set[int] = set()
+# Telegram botga 20 MB gacha faylni qayta yuklab olishga ruxsat beradi
+MAX_MUSIC_FILE = 20 * 1024 * 1024
 # Hozir yuklanayotgan havolalar: bir xil havola ikki marta yuklanmaydi
 in_progress: dict[str, asyncio.Future[str | None]] = {}
 
@@ -154,6 +160,58 @@ async def delete_quietly(status: Message) -> None:
         await status.delete()
 
 
+@router.callback_query(F.data == music.CALLBACK)
+async def find_music(call: CallbackQuery, bot: Bot) -> None:
+    """Ovoz ostidagi "Musiqani topish" tugmasi bosilganda ishlaydi."""
+    message = call.message
+    audio = message.audio if isinstance(message, Message) else None
+    if not audio:
+        await call.answer("Ovoz fayli topilmadi. Havolani qayta yuboring.", show_alert=True)
+        return
+
+    key = f"music:{audio.file_unique_id}"
+    if found := cache.get(key):
+        await call.answer()
+        await message.reply(
+            music.describe(found[0]), reply_markup=music.links(found[0]), parse_mode=None
+        )
+        return
+
+    if (audio.file_size or 0) > MAX_MUSIC_FILE:
+        await call.answer("Ovoz fayli 20 MB dan katta, qidirib bo'lmaydi.", show_alert=True)
+        return
+
+    user_id = call.from_user.id
+    if user_id in music_users:
+        await call.answer("Oldingi qidiruv tugashini kuting ⏳")
+        return
+
+    music_users.add(user_id)
+    status: Message | None = None
+    started = time.monotonic()
+    try:
+        await call.answer()
+        status = await message.reply("🔎 Musiqa qidirilyapti...")
+        async with music_limit:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "audio"
+                await bot.download(audio.file_id, destination=path)
+                song = await music.recognize(path, audio.duration)
+        if song:
+            cache.save(key, [song])
+            await status.edit_text(
+                music.describe(song), reply_markup=music.links(song), parse_mode=None
+            )
+        else:
+            await status.edit_text("😕 Bu ovozdan musiqa topilmadi.")
+        log.info("Vaqt: musiqa qidirish %.1f s", time.monotonic() - started)
+    except Exception:
+        log.exception("Musiqa qidirishda xato")
+        await report(message, status, "❌ Hozir musiqani qidirib bo'lmadi. Keyinroq urinib ko'ring.")
+    finally:
+        music_users.discard(user_id)
+
+
 async def send_cached(message: Message, key: str) -> bool:
     """Keshdagi fayllarni yuboradi. Keshda bo'lmasa False qaytaradi."""
     items = cache.get(key)
@@ -162,7 +220,7 @@ async def send_cached(message: Message, key: str) -> bool:
     try:
         for item in items:
             if item["kind"] == "audio":
-                await message.reply_audio(item["file_id"])
+                await message.reply_audio(item["file_id"], reply_markup=music.FIND_BUTTON)
             elif item["kind"] == "animation":
                 await message.reply_animation(item["file_id"], caption=item["title"], parse_mode=None)
             elif item["kind"] == "document":
@@ -250,6 +308,7 @@ async def send_audio(message: Message, video: Video, number: int) -> list[dict |
         title=video.title[:64],
         performer=video.author or None,
         duration=video.duration,
+        reply_markup=music.FIND_BUTTON,
     )
     return [remember(sent, video.title)]
 

@@ -37,6 +37,13 @@ python -m venv .venv
   Keshni tozalash uchun shu faylni o'chiring. Serverda doimiy disk ulanmagan bo'lsa,
   qayta joylashtirilganda kesh o'zi tozalanadi.
 
+## Musiqani topish
+
+Ovoz fayli ostida **🎵 Musiqani topish** tugmasi chiqadi. Bot qo'shiq nomi va ijrochisini aniqlab,
+YouTube, Spotify, Genius (matn) va Shazam havolalarini beradi.
+Qidiruv norasmiy `shazamio` kutubxonasi orqali ishlaydi, shuning uchun vaqtincha ishlamay qolishi mumkin.
+Ovoz fayli 20 MB dan katta bo'lsa, qidirilmaydi.
+
 ## Chegaralar
 
 | Narsa | Qiymat |
